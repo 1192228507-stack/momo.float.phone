@@ -418,7 +418,7 @@ export type FacingMeeting = {
   openingRecentMemory?: OpeningRecentMemory;
   preserveMemory?: boolean;
   groupId?: string;
-  castEvents?: { kind: "join"; characterIds: string[]; at: string; turnId: string; sceneName: string }[];
+  castEvents?: { kind: "join" | "leave"; characterIds: string[]; at: string; turnId: string; sceneName: string }[];
   participantHistoryIds?:string[];
   id: string;
   type: "main" | "branch" | "independent";
@@ -734,6 +734,11 @@ export function facingParticipantIds(meeting: FacingMeeting): string[] {
   return [...new Set(meeting.participantIds ?? meeting.mapContext?.participantIds ?? [meeting.characterId])];
 }
 
+/** Characters who were actually present for this turn: the speaker plus everyone listed on it. */
+export function facingTurnParticipants(turn: FacingTurn): string[] {
+  return [...new Set([...(turn.participantIds ?? []), ...(turn.speakerId ? [turn.speakerId] : [])])];
+}
+
 /** A retained fork can display its old transcript without reintroducing deleted events to prompts. */
 export function facingPromptTurns(meeting: FacingMeeting): FacingTurn[] {
   const participants = facingParticipantIds(meeting);
@@ -754,7 +759,11 @@ export async function appendFacingTurns(meeting: FacingMeeting, incoming: Facing
     const rounds = new Set(current.turns.filter(item => item.role === "assistant").map(item => item.replyTo ?? item.id));
     let addedRounds = 0;
     for (const incomingTurn of incoming) {
-      const turn=incomingTurn.participantIds?incomingTurn:{...incomingTurn,participantIds:facingParticipantIds(current)};
+      // 记忆归属按「这一轮实际在场」判定：只写入发言者 + 该轮已标注的在场角色。
+      // 不再把当前全体成员名单铺到每一轮，避免没出场的角色也获得这段记忆。
+      const derived = facingTurnParticipants(incomingTurn);
+      const turn = incomingTurn.participantIds ? incomingTurn
+        : { ...incomingTurn, participantIds: derived.length ? derived : facingParticipantIds(current) };
       if (turn.replyTo && facingParticipantIds(current).some(id => isNativeMemorySourceDeleted(id, { sourceApp: "facing", id: turn.replyTo! }))) throw new Error("对应消息已删除，已取消保存旧回复。");
       if (turns.some(item => item.id === turn.id || (turn.replyTo && item.replyTo === turn.replyTo && item.speakerId === turn.speakerId))) continue;
       const replyIndex = turn.replyTo ? turns.findIndex(item => item.id === turn.replyTo) : -1;
@@ -889,6 +898,43 @@ export async function addFacingParticipants(meetingId: string, characterIds: str
         turns:[...current.turns.map(turn=>turn.participantIds?turn:{...turn,participantIds:previous}),
           {...position,id:turnId,role:"user",kind:"text",text:`（${names}来到当前地点，加入正在进行的见面。从此刻开始在场，没有亲历加入前的对话。）`,at,participantIds:roster}],
         castEvents:[...(current.castEvents??[]),{kind:"join",characterIds:added,at,turnId,sceneName:position.sceneName}],
+        mapContext:current.mapContext?{...current.mapContext,participantIds:roster,secret:false}:undefined,
+        sceneRevision:(current.sceneRevision??0)+1,visual:undefined,updatedAt:at};
+      return JSON.stringify(saved);
+    },
+    [FACING_SETTINGS_KEY]:raw=>{
+      if(!saved)throw new Error("见面成员保存失败。");
+      const current=initializeFacingTarget(readFacingSettings(raw), {characterId:saved.characterId,participantIds:roster});
+      return JSON.stringify({...current,characterId:saved.characterId,participantIds:roster,groupId:saved.groupId});
+    },
+  });
+  return saved;
+}
+
+/** Let people leave this meeting atomically; they stop accumulating memory from this turn on. */
+export async function removeFacingParticipants(meetingId: string, characterIds: string[]): Promise<FacingMeeting> {
+  const {loadCharacters}=await import("./character-storage");
+  const characters=loadCharacters(), requested=[...new Set(characterIds)];
+  if(!requested.length)throw new Error("请选择要离开的角色。");
+  let saved!:FacingMeeting;
+  let roster:string[]=[];
+  await kvUpdatePersistedEntries({
+    [FACING_MEETING_PREFIX+meetingId]:raw=>{
+      const current=readJson<FacingMeeting|null>(raw,null);
+      if(!current||current.deletedAt)throw new Error("当前见面记录已移除。");
+      const previous=facingParticipantIds(current),leaving=previous.filter(id=>requested.includes(id));
+      roster=previous.filter(id=>!requested.includes(id));
+      if(!leaving.length){saved=current;return JSON.stringify(current);}
+      if(!roster.length)throw new Error("至少保留一位在场角色。");
+      const at=new Date().toISOString(),turnId=facingId(),position=facingMeetingPosition(current);
+      const names=leaving.map(id=>characters.find(item=>item.id===id)?.name??id).join("、");
+      // 主角色也可以离场：此时把主角色换成名单里剩下的人，避免界面又把它加回在场名单。
+      const leadId=roster.includes(current.characterId)?current.characterId:roster[0];
+      saved={...current,characterId:leadId,participantIds:roster,
+        participantHistoryIds:[...new Set([...(current.participantHistoryIds??[]),...previous,...roster])],
+        turns:[...current.turns.map(turn=>turn.participantIds?turn:{...turn,participantIds:previous}),
+          {...position,id:turnId,role:"user",kind:"text",text:`（${names}离开了当前地点，不再在场。从此刻起不参与后续对话。）`,at,participantIds:previous}],
+        castEvents:[...(current.castEvents??[]),{kind:"leave",characterIds:leaving,at,turnId,sceneName:position.sceneName}],
         mapContext:current.mapContext?{...current.mapContext,participantIds:roster,secret:false}:undefined,
         sceneRevision:(current.sceneRevision??0)+1,visual:undefined,updatedAt:at};
       return JSON.stringify(saved);

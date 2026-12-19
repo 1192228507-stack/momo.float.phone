@@ -82,7 +82,10 @@ export async function polishFacingImageDescription(options: {
 
 function toPromptHistory(meeting: FacingMeeting): ChatMessage[] {
   const current=facingParticipantIds(meeting);
-  const visible=meeting.turns.filter(turn=>!current.length||!turn.participantIds||turn.participantIds.some(id=>current.includes(id)));
+  // 每轮在场名单现在只记「谁亲历了这一轮」，所以别再拿它当可见性过滤，
+  // 否则离场角色说过的话会从提示词里消失。
+  const known=[...new Set([...current,...(meeting.participantHistoryIds??[])])];
+  const visible=meeting.turns.filter(turn=>!known.length||!turn.participantIds||turn.participantIds.some(id=>known.includes(id)));
   return visible.slice(-40).map((turn, index, turns) => ({
     id: turn.id,
     sessionId: meeting.id,
@@ -195,7 +198,7 @@ export async function generateFacingReply(options: {
     content: [FACING_MODE_PROMPT,
       meeting.type === "independent" && "本次是独立见面。若有开场参考记忆，仅使用创建时保存的快照；此后的互动在本对话内延续，不自动写回角色记忆。",
       "历史中每条消息的在场角色名单是当时的知情边界；未在场角色不默认听过或亲历此前的对话，除非后来明确转述。",
-      meeting.castEvents?.length && `【中途加入记录】${JSON.stringify(meeting.castEvents)}。新成员从对应加入消息开始在场，不追溯改写旧对话，也不把后来加入的人当作最初的同行者。历史加入记录只对应当时的场景；当前在场名单为准，已离开的角色不继续在场或发言。`, facingReplyFormatInstruction(settings.replyFormat, settings.dialogueNotation), mapContextPrompt,
+      meeting.castEvents?.length && `【中途加入/离场记录】${JSON.stringify(meeting.castEvents)}。新成员从对应加入消息开始在场，不追溯改写旧对话，也不把后来加入的人当作最初的同行者。离场成员从离场消息之后不再在场，不再发言也不参与后续。历史加入记录只对应当时的场景；当前在场名单为准。`, facingReplyFormatInstruction(settings.replyFormat, settings.dialogueNotation), mapContextPrompt,
       resolvePromptTimeAware() && `当前现实时间：${formatPromptTimestamp(new Date().toISOString())}。结合消息时间理解间隔，不把历史中的时间当成现在。`,
       settings.extraPrompt?.trim() && `【用户的生成要求】\n${settings.extraPrompt.trim()}`,
       options.illustrate && settings.autoVisual?.extraPrompt?.trim() && `【本轮CG画面额外要求】${settings.autoVisual.extraPrompt.trim()}`,

@@ -8,7 +8,7 @@ import { isIOSDevice } from "@/components/chat/voice-input-platform";
 import type { Character } from "@/lib/character-types";
 import { generateFacingReply } from "@/lib/facing-engine";
 import { deleteFacingMessages } from "@/lib/facing-memory-deletion";
-import { isFacingCgVisible, markFacingCgShown, toggleFacingCg, appendFacingTurn, appendFacingTurns, facingParticipantIds, loadFacingSettings, changeFacingTurns, facingCompletedRounds, facingId, facingReplyVersion, facingScenePosition, FACING_DEFAULT_APPEARANCE, shouldCheckFacingVisual, type FacingAsset, type FacingCharacterSettings, type FacingHotspot, type FacingMeeting, type FacingSceneGroup, type FacingScenePosition, type FacingTurn } from "@/lib/facing-storage";
+import { isFacingCgVisible, markFacingCgShown, toggleFacingCg, appendFacingTurn, appendFacingTurns, facingParticipantIds, loadFacingMeeting, loadFacingSettings, changeFacingTurns, facingCompletedRounds, facingId, facingReplyVersion, facingScenePosition, FACING_DEFAULT_APPEARANCE, shouldCheckFacingVisual, type FacingAsset, type FacingCharacterSettings, type FacingHotspot, type FacingMeeting, type FacingSceneGroup, type FacingScenePosition, type FacingTurn } from "@/lib/facing-storage";
 import { isCallRecordingSupported, resolveCloudSttConfig } from "@/lib/stt-cloud";
 import { createSTTSession, isBrowserSpeechRecognitionSupported, type STTSession } from "@/lib/stt-service";
 import { unlockAudioPlayback } from "@/lib/tts-service";
@@ -189,6 +189,8 @@ export function FacingRoom({ character, meeting, settings, portrait, scene, posi
       await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
       const user: FacingTurn = options?.retry ?? {
         ...position, id: pendingId, role: "user", kind, text: content, at: new Date().toISOString(),
+        // 用户这句话是当着当前在场成员说的，记忆归当前名单。
+        participantIds: facingParticipantIds(loadFacingMeeting(meeting.id) ?? meeting),
         touches: options?.touches?.map(point => point.label),
         imageRef: options?.photo ? await storeShownImage(options.photo) : undefined,
       };
@@ -213,6 +215,9 @@ export function FacingRoom({ character, meeting, settings, portrait, scene, posi
         id: facingId(), role: "assistant", kind: "reply", text: reply.dialogue, action: reply.action, segments: reply.segments,
         dialogueNotation: settings.dialogueNotation ?? "plain",
         speakerId: reply.speakerId, speakerName: reply.speakerName,
+        // 这一轮凡是仍在场的角色都亲历了这段对话，各自记进自己的记忆库；
+        // 已离场或中途才加入的角色不在此列。
+        participantIds: facingParticipantIds(meeting),
         at: new Date().toISOString(), replyTo: user.id, reactionId: reply.reaction?.id, reactionName: reply.reaction?.name,
         visualDescription: reply.visualDescription, visualRating: reply.visualRating, visualReferenceMode: settings.autoVisual?.referenceMode ?? "depicted", visualReferenceSource: settings.autoVisual?.referenceSource ?? "character", depictedCharacterIds: reply.depictedCharacterIds, userVisible: reply.userVisible,
         visualContinuityId: deferVisual && existingActivity ? existingActivity.id : reply.visualContinues ? activity?.id : undefined,
