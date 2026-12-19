@@ -2,13 +2,38 @@ import type { RegexConfig } from "./settings-types";
 import { applyAllOutputRegex, applyAllReasoningRegex } from "./llm-prompt-assembler";
 import type { MacroEngine } from "./macro-engine";
 
-export const STORY_PARSER_VERSION = 8;
+export const STORY_PARSER_VERSION = 9;
 
 export type ParsedStoryResponse = {
   rawText: string;
   renderedText: string;
   summaryText: string;
+  /** 本轮实际在场的角色 id（模型用 <story_presence> 声明）；缺省表示沿用会话全员名单。 */
+  presenceIds?: string[];
 };
+
+const STORY_PRESENCE_TAG = "story_presence";
+
+/** 读取本轮在场角色声明；无法解析或为空时返回 undefined（回退到会话全员名单）。 */
+export function extractStoryPresence(rawText: string): string[] | undefined {
+  const match = [...rawText.matchAll(new RegExp(`<${STORY_PRESENCE_TAG}\\b[^>]*>([\\s\\S]*?)<\\/${STORY_PRESENCE_TAG}\\s*>`, "gi"))].at(-1);
+  const body = match?.[1]?.trim();
+  if (!body) return undefined;
+  const cleaned = body.replace(/^```(?:json)?\s*|\s*```$/gi, "").trim();
+  let parsed: unknown;
+  try { parsed = JSON.parse(cleaned); } catch {
+    // 容错：允许逗号/空白分隔的裸 id 列表
+    const ids = cleaned.replace(/[\[\]"]/g, "").split(/[,\s、]+/).map(item => item.trim()).filter(Boolean);
+    return ids.length ? [...new Set(ids)] : undefined;
+  }
+  const ids = Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string" && !!item.trim()) : [];
+  return ids.length ? [...new Set(ids.map(item => item.trim()))] : undefined;
+}
+
+/** 把在场声明从正文里摘掉，避免渲染成可见内容。 */
+export function stripStoryPresence(rawText: string): string {
+  return rawText.replace(new RegExp(`<${STORY_PRESENCE_TAG}\\b[^>]*>[\\s\\S]*?(?:<\\/${STORY_PRESENCE_TAG}\\s*>|$)`, "gi"), "");
+}
 
 function escapeTagName(tag: string): string {
   return tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -67,12 +92,15 @@ export function parseStoryResponse(
   options?: { summaryTag?: string; foldTags?: string; macroEngine?: MacroEngine; activeTags?: string[] },
 ): ParsedStoryResponse {
   const trimmed = rawText.trim();
+  const presenceIds = extractStoryPresence(trimmed);
+  // 在场声明只给记忆归属用，不进入正文渲染。
+  const bodyText = presenceIds ? stripStoryPresence(trimmed).trim() : trimmed;
   // Strip fold-tag blocks (thinking/think) BEFORE extracting summary,
   // so that <summary> mentioned inside thinking content isn't matched first.
   // 注意跳过摘要标签本身——summary 也可以配进折叠标签（默认已包含），
   // 若在此被剥掉，摘要就提取不到了（recent_story/记忆会断）。
   const effectiveSummaryTag = (options?.summaryTag?.trim() || "summary").toLowerCase();
-  let textForSummary = trimmed;
+  let textForSummary = bodyText;
   if (options?.foldTags) {
     for (const tag of options.foldTags.split(",").map(t => t.trim()).filter(Boolean)) {
       if (tag.toLowerCase() === effectiveSummaryTag) continue;
@@ -84,7 +112,7 @@ export function parseStoryResponse(
 
   // Temporarily replace fold-tag blocks with placeholders before output regex,
   // so that <content>/<summary> mentioned inside thinking aren't matched by regex rules
-  let textForRegex = trimmed;
+  let textForRegex = bodyText;
   const foldPlaceholders: { placeholder: string; original: string }[] = [];
   if (options?.foldTags) {
     for (const tag of options.foldTags.split(",").map(t => t.trim()).filter(Boolean)) {
@@ -128,8 +156,9 @@ export function parseStoryResponse(
     .trim();
 
   return {
-    rawText: trimmed,
+    rawText: bodyText,
     renderedText,
     summaryText,
+    ...(presenceIds ? { presenceIds } : {}),
   };
 }

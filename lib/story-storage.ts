@@ -539,6 +539,11 @@ export type StoryMessage = {
   regexSignature?: string;
   parserVersion?: number;
   createdAt: string;
+  /**
+   * 这一轮实际在场的角色 id。记忆归属按它判定：只有亲历这一轮的角色才把这段剧情记进自己的记忆库。
+   * 缺省（旧数据）表示沿用会话的全员名单。
+   */
+  participantIds?: string[];
 };
 
 export type StoryIllustrationDetails = {
@@ -555,12 +560,12 @@ export type StoryIllustrationDetails = {
 export type StoryIllustration = ({ state: "ready"; mediaRef: string } | { state: "failed" }) & {
   details?: StoryIllustrationDetails;
 };
-export type StoryReplyContent = Pick<StoryMessage, "rawContent" | "renderedContent" | "storySummary" | "regexSignature" | "parserVersion" | "illustration">;
+export type StoryReplyContent = Pick<StoryMessage, "rawContent" | "renderedContent" | "storySummary" | "regexSignature" | "parserVersion" | "illustration" | "participantIds">;
 export type StoryReplyVersion = StoryReplyContent & { id: string };
 
 export function storyReplyVersion(message: StoryMessage): StoryReplyVersion {
-  const { rawContent, renderedContent, storySummary, regexSignature, parserVersion, illustration } = message;
-  return { id: message.activeReplyVersionId ?? message.id, rawContent, renderedContent, storySummary, regexSignature, parserVersion, illustration };
+  const { rawContent, renderedContent, storySummary, regexSignature, parserVersion, illustration, participantIds } = message;
+  return { id: message.activeReplyVersionId ?? message.id, rawContent, renderedContent, storySummary, regexSignature, parserVersion, illustration, ...(participantIds ? { participantIds } : {}) };
 }
 
 export type StoryProjectionEntry = {
@@ -1297,7 +1302,11 @@ export function loadStoryProjectionEntries(
 ): StoryProjectionEntry[] {
   const sessions = _sessionsCache.filter((item) => {
     const participants = item.participantIds?.length ? item.participantIds : [item.characterId];
-    if (!participants.includes(characterId)) return false;
+    // 会话成员，或者在这一会话的某一轮里被声明为「实际在场」的角色，都能拿到这段记忆。
+    const isMember = participants.includes(characterId);
+    const appearedInTurn = !isMember && _messagesCache.some(message =>
+      message.sessionId === item.id && message.participantIds?.includes(characterId));
+    if (!isMember && !appearedInTurn) return false;
     if (options?.includeUnmemorized) return true;
     if ((item.branchId || "main") === "main") return true;
     if (item.independentStory) return Boolean(item.includedInMemoryAt);
@@ -1318,6 +1327,8 @@ export function loadStoryProjectionEntries(
   for (let i = 0; i < messages.length; i++) {
     const current = messages[i];
     if (current.role !== "assistant") continue;
+    // 这一轮只记到当时真正在场的角色名下；旧消息没有逐轮名单，沿用会话全员名单。
+    if (current.participantIds?.length && !current.participantIds.includes(characterId)) continue;
     if (copiedOrigins.has(JSON.stringify([current.sessionId, current.id]))) continue;
     const legacyBefore = legacyWatermarks.get(current.sessionId);
     if (legacyBefore && current.createdAt <= legacyBefore) continue;

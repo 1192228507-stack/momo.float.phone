@@ -130,6 +130,8 @@ export type StoryGenerationResult = {
   promptMessages: LLMMessage[];
   model: string;
   presetName: string;
+  /** 本轮实际在场的角色 id（模型声明，已按会话成员校验）；缺省表示沿用会话全员名单。 */
+  presenceIds?: string[];
 };
 
 export type StoryPreviewResult = {
@@ -327,6 +329,10 @@ export async function generateStoryCompletion(
     macroEngine,
     activeTags: ["story"],
   });
+  // 在场声明只接受角色库里存在的角色，防止模型写错 id 把记忆记到别人头上；
+  // 允许声明会话成员之外的角色（单人剧情里出场的其他角色也要能拿到这段记忆）。
+  const knownIds = new Set(loadCharacters().map(item => item.id));
+  const presenceIds = parsed.presenceIds?.filter(id => knownIds.has(id));
   return {
     rawText: parsed.rawText,
     renderedText: parsed.renderedText,
@@ -337,6 +343,7 @@ export async function generateStoryCompletion(
     promptMessages: llmMessages,
     model: apiConfig.defaultModel,
     presetName: preset?.name || "默认预设",
+    ...(presenceIds?.length ? { presenceIds } : {}),
   };
 }
 
@@ -486,7 +493,15 @@ async function buildStoryPromptMessages(
     ].filter(Boolean).join("\n")).join("\n\n");
     messages.push({
       role: "system",
-      content: `# 最高优先级：多人群像剧情\n这是平等的多人群像故事，不存在默认主角。API 绑定所使用的第一个角色仅是技术入口，不代表叙事中心。\n\n${roster}\n\n强制叙事规则：\n- 使用中立的第三人称旁白推进整体场景；旁白不得自称“我”。\n- “我”只能出现在某个角色真正说出口的第一人称对白中，且必须能明确判断说话者。\n- 根据现场语境，让每个在场角色都有符合人设的观察、动作、反应或对白；不要求机械轮流说话，但不得长期由一个角色垄断叙事。\n- 不得把多人合并成同一个人格，不得让第一个角色替其他人思考，也不要替用户决定心理或行动。`,
+      content: `# 最高优先级：多人群像剧情\n这是平等的多人群像故事，不存在默认主角。API 绑定所使用的第一个角色仅是技术入口，不代表叙事中心。\n\n${roster}\n\n强制叙事规则：\n- 使用中立的第三人称旁白推进整体场景；旁白不得自称“我”。\n- “我”只能出现在某个角色真正说出口的第一人称对白中，且必须能明确判断说话者。\n- 根据现场语境，让每个在场角色都有符合人设的观察、动作、反应或对白；不要求机械轮流说话，但不得长期由一个角色垄断叙事。\n- 不得把多人合并成同一个人格，不得让第一个角色替其他人思考，也不要替用户决定心理或行动。\n- 在正文之后另起一行输出 <story_presence>["本轮真正在场的角色ID"]</story_presence>，只列本轮实际出场（在场、有动作或对白）的角色，未出场的不列。该标签只用于记忆归属，不要在正文里提到它。`,
+    });
+  }
+  if (!isEnsemble) {
+    // 单人剧情里也可能有其他角色登场；声明在场名单，记忆才能记到真正出场的角色名下。
+    const candidates = allCharacters.map(({ id, name }) => ({ id, name }));
+    messages.push({
+      role: "system",
+      content: `# 本轮在场角色声明\n在正文之后另起一行输出 <story_presence>["本轮真正在场的角色ID"]</story_presence>，只列本轮实际出场（在场、有动作或对白）的角色，未出场的不列。该标签只用于记忆归属，不要在正文里提到它。\n可选角色列表（只能从中选择，不要编造 ID）：${JSON.stringify(candidates)}`,
     });
   }
   if (independent) {
@@ -568,6 +583,8 @@ export function rebuildStorySessionRenderCache(characterId: string, sessionId: s
       ...message,
       renderedContent: parsed.renderedText,
       storySummary: parsed.summaryText || message.storySummary,
+      // 旧消息可能带着 <story_presence> 标签，重建时顺手把在场名单补回消息上。
+      ...(parsed.presenceIds?.length ? { participantIds: parsed.presenceIds } : {}),
       regexSignature,
       parserVersion,
     };

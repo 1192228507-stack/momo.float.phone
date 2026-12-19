@@ -1734,6 +1734,8 @@ export function StoryApp({ onClose }: StoryAppProps) {
         regexSignature: result.regexSignature,
         parserVersion: result.parserVersion,
         illustration: result.illustration,
+        // 这一轮实际在场的角色：记忆只记到他们名下（缺省则沿用会话全员名单）。
+        participantIds: result.presenceIds,
       }, true);
       if (activeSessionIdRef.current === sessionId) {
         setMessages(loadStoryMessages(sessionId)); // 按会话从存储重读，杜绝跨会话串消息
@@ -1741,7 +1743,10 @@ export function StoryApp({ onClose }: StoryAppProps) {
       setStorageVersion((value) => value + 1);
       storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt);
 
-      const memoryCharacterIds = currentSession?.participantIds?.length ? currentSession.participantIds : [characterId];
+      // 只有这一轮在场的角色才累积记忆进度；没出场的角色不该被这段剧情推进记忆水位线。
+      const memoryCharacterIds = result.presenceIds?.length
+        ? result.presenceIds
+        : (currentSession?.participantIds?.length ? currentSession.participantIds : [characterId]);
       const storyCharacters = memoryCharacterIds
         .map((id) => characters.find((character) => character.id === id))
         .filter((item): item is NonNullable<typeof item> => Boolean(item));
@@ -1831,13 +1836,15 @@ export function StoryApp({ onClose }: StoryAppProps) {
         regexSignature: result.regexSignature,
         parserVersion: result.parserVersion,
         illustration: result.illustration,
+        // 这一轮实际在场的角色：记忆只记到他们名下（缺省则沿用会话全员名单）。
+        participantIds: result.presenceIds,
       }, true);
       if (activeSessionIdRef.current === sessionId) setMessages(loadStoryMessages(sessionId));
       setStorageVersion((value) => value + 1);
       storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt);
 
       if (!session.independentStory) {
-        for (const id of session.participantIds?.length ? session.participantIds : [characterId]) {
+        for (const id of result.presenceIds?.length ? result.presenceIds : (session.participantIds?.length ? session.participantIds : [characterId])) {
           const item = characters.find((candidate) => candidate.id === id);
           if (!item) continue;
           incrementEventCounter(item.id);
@@ -2285,6 +2292,8 @@ export function StoryApp({ onClose }: StoryAppProps) {
       const content = {
         rawContent: result.rawText, renderedContent: result.renderedText,
         storySummary: result.storySummary, regexSignature: result.regexSignature, parserVersion: result.parserVersion, illustration: result.illustration,
+        // 这一轮实际在场的角色：记忆只记到他们名下（缺省则沿用会话全员名单）。
+        participantIds: result.presenceIds,
       };
       let assistantMessage: StoryMessage | undefined;
       if (firstDiscardedMessage?.role === "assistant") {
